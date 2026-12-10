@@ -55,6 +55,10 @@ static constexpr int ROWS = 16;          // logical rows per chunk -> 32 physica
 static int lastBright = -1;   // -1 = never set, so the first request always goes through
 static bool haveImu = false;
 static bool imuFifo = false;   // the IMU is buffering samples in its FIFO (screen off)
+// QMI8658A datasheet, Table 7: Accel Turn On Time = 3 ms + 3/ODR (wakeup plus filter settling).
+// Samples from that window are not valid. On the AMOLED-2.16 the first FIFO samples read full scale.
+static constexpr uint32_t IMU_SETTLE_FAST_MS = 30;    // 3 ms + 3 / 125 Hz = 27 ms
+static constexpr uint32_t IMU_SETTLE_SLOW_MS = 100;   // 3 ms + 3 / 31.25 Hz = 99 ms
 static uint8_t imuAddr = ADDR_QMI8658;
 static bool haveRtc = false;
 static bool haveAxp = false;
@@ -259,19 +263,19 @@ static void imuRate(bool slow) {
   if (!haveImu) return;
   wr(imuAddr, 0x08, 0x00);                 // CTRL7: accelerometer off while it is reconfigured
   wr(imuAddr, 0x03, slow ? 0x18 : 0x16);   // CTRL2: +-4 g, 31.25 Hz / 125 Hz
+  wr(imuAddr, 0x14, 0x00);                 // FIFO_CTRL: bypass
   imuFifo = false;
   if (slow) {
     if (imuCmd(0x04)) {                    // CTRL_CMD_RST_FIFO
       wr(imuAddr, 0x13, 32);               // FIFO_WTM_TH (no interrupt pin is wired, so only for completeness)
-      wr(imuAddr, 0x14, 0x0A);             // FIFO_CTRL: 64 samples, stream mode (the oldest drop out when full)
       imuFifo = true;
     } else {
       Serial.println("[hal] imu fifo: no answer, falling back to one sample per wake-up");
     }
-  } else {
-    wr(imuAddr, 0x14, 0x00);               // FIFO_CTRL: bypass
   }
   wr(imuAddr, 0x08, 0x01);                 // CTRL7: accelerometer on
+  delay(slow ? IMU_SETTLE_SLOW_MS : IMU_SETTLE_FAST_MS);   // accelerometer turn-on time: bypass stores none of it
+  if (imuFifo) wr(imuAddr, 0x14, 0x0A);   // FIFO_CTRL: 64 samples, stream mode (the oldest drop out when full)
 }
 
 void setPowerSave(bool on) {
